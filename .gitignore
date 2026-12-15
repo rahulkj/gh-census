@@ -1,0 +1,13 @@
+# Built binaries
+/gh-census
+/gh-census_*
+*.exe
+dist/
+
+# Generated report output (may contain private repo names)
+/output/
+
+# Local scratch
+__pycache__/
+*.pyc
+.DS_Store

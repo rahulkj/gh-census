@@ -1,0 +1,146 @@
+name: Release
+
+# Tag & release:
+#  * Manually: Actions -> Release -> Run workflow, enter a version like v1.2.3
+#    (creates the tag, then builds binaries and publishes the GitHub Release).
+#  * Or push a tag matching v* (e.g. `git tag v1.2.3 && git push origin v1.2.3`).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to tag and release (e.g. v1.2.3)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as prerelease"
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Tag, build binaries, publish release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Determine and validate version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="$REF_NAME"
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid version '$VERSION' (expected e.g. v1.2.3)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Tagged version: $VERSION"
+
+      - name: Ensure tag does not already exist (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null \
+             || [ -n "$(git ls-remote --tags origin "refs/tags/$VERSION")" ]; then
+            echo "::error::Tag $VERSION already exists"
+            exit 1
+          fi
+
+      - name: Create and push tag (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$VERSION" -m "gh-census $VERSION"
+          git push origin "$VERSION"
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Build binaries for all platforms
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          VER_NUM="${VERSION#v}"
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            [ "$os" = "windows" ] && ext=".exe"
+            out="dist/gh-census_${VER_NUM}_${os}_${arch}${ext}"
+            echo "Building $out (version $VERSION)"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$out" .
+          done
+          (cd dist && sha256sum gh-census_* > checksums-sha256.txt)
+          ls -lh dist
+          cat dist/checksums-sha256.txt
+
+      - name: Publish GitHub Release for the tagged version
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.version }}
+          name: gh-census ${{ steps.version.outputs.version }}
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
+          fail_on_unmatched_files: true
+          files: dist/*
+          body: |
+            ## gh-census ${{ steps.version.outputs.version }}
+
+            **Tagged version:** `${{ steps.version.outputs.version }}`
+
+            Binaries for macOS, Linux and Windows (amd64/arm64) are attached below, with `checksums-sha256.txt` to verify downloads.
+
+            ### Install
+
+            ```bash
+            # macOS/Linux — asset filenames drop the leading "v" of the tag
+            # (tag v1.2.3 -> asset gh-census_1.2.3_linux_amd64), e.g.:
+            curl -LO https://github.com/${{ github.repository }}/releases/download/${{ steps.version.outputs.version }}/gh-census_<version>_linux_amd64
+            chmod +x gh-census_<version>_linux_amd64
+            sha256sum -c checksums-sha256.txt   # after downloading the checksums file too
+            ```
+
+            ### Usage
+
+            ```bash
+            export GITHUB_TOKEN=<your-token>   # scopes: repo, read:packages
+            ./gh-census_<version>_<os>_<arch> --owner <user>
+            ./gh-census_<version>_<os>_<arch> --org <organization>
+            ./gh-census_<version>_<os>_<arch> --version
+            ```
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
