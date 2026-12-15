@@ -20,6 +20,8 @@ GH_ANALYSIS_OWNER=<org> ./gh-census                        # env var works too
 ./gh-census --owner <user> --out <dir> --workers 10
 ./gh-census --owner <user-or-org> --include-archived       # default: archived repos are excluded
 ./gh-census --owner <user-or-org> --public-only            # default: public+private where accessible
+./gh-census --owner <user-or-org> --archive-old --dry-run  # preview repos idle >3 years
+./gh-census --owner <user-or-org> --archive-old            # archive them (token needs repo write access)
 ./gh-census --version
 ```
 
@@ -75,7 +77,8 @@ a GitHub Release with binaries + checksums, or simply push a `v*` tag.
   push at snapshot time) or *recent* (pale yellow, ≤365 days); archived repos are never highlighted.
   Repos are also flagged for archive review (advisory, in the HTML "Flagged for archive" table and
   in `REPORT.md`): *archive candidate* (red) = not archived, no push >3 years; *stale — review*
-  (orange) = no push 1–3 years.
+  (orange) = no push 1–3 years. With `--archive-old` the CLI archives the >3-year candidates itself
+  (after a live pre-check per repo; `--dry-run` only lists them). Archiving is reversible via the API.
 
 ## Snapshot in `output/`
 

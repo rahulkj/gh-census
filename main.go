@@ -25,7 +25,8 @@ import (
 	"time"
 )
 
-const apiBase = "https://api.github.com"
+// var (not const) so tests can point the client at a local server.
+var apiBase = "https://api.github.com"
 
 // version is stamped at release time via
 // -ldflags "-X main.version=vX.Y.Z" (defaults to "dev" for local builds).
@@ -226,13 +227,20 @@ func getToken() (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func (c *Client) getRaw(url string, auth bool) (int, []byte) {
-	req, err := http.NewRequest("GET", url, nil)
+func (c *Client) doRaw(method, url string, auth bool, body []byte) (int, []byte) {
+	var bodyReader io.Reader
+	if body != nil {
+		bodyReader = strings.NewReader(string(body))
+	}
+	req, err := http.NewRequest(method, url, bodyReader)
 	if err != nil {
 		return 0, nil
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "gh-census")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if auth {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -247,13 +255,17 @@ func (c *Client) getRaw(url string, auth bool) (int, []byte) {
 		c.rateLeft = v
 		c.mu.Unlock()
 	}
-	body, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, body
+	respBody, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, respBody
+}
+
+func (c *Client) getRaw(url string, auth bool) (int, []byte) {
+	return c.doRaw("GET", url, auth, nil)
 }
 
 func (c *Client) getJSON(url string, out any) int {
 	status, body := c.getRaw(url, true)
-	if status == 0 { // one retry, like the Python version
+	if status == 0 { // one retry on network error
 		time.Sleep(2 * time.Second)
 		status, body = c.getRaw(url, true)
 	}
@@ -261,6 +273,38 @@ func (c *Client) getJSON(url string, out any) int {
 		_ = json.Unmarshal(body, out)
 	}
 	return status
+}
+
+// archiveRepo archives one repo after a live pre-check that it exists and is
+// not already archived. Returns (ok, detail).
+func (c *Client) archiveRepo(fullName string) (bool, string) {
+	var before struct {
+		Archived bool `json:"archived"`
+		Private  bool `json:"private"`
+	}
+	if st := c.getJSON(apiBase+"/repos/"+fullName, &before); st != 200 {
+		return false, fmt.Sprintf("pre-check GET HTTP %d", st)
+	}
+	if before.Archived {
+		return true, "already archived"
+	}
+	payload, _ := json.Marshal(map[string]bool{"archived": true})
+	status, body := c.doRaw("PATCH", apiBase+"/repos/"+fullName, true, payload)
+	if status != 200 {
+		var e struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(body, &e)
+		return false, fmt.Sprintf("PATCH HTTP %d %s", status, e.Message)
+	}
+	var after struct {
+		Archived bool `json:"archived"`
+	}
+	_ = json.Unmarshal(body, &after)
+	if !after.Archived {
+		return false, "PATCH response did not confirm archived=true"
+	}
+	return true, ""
 }
 
 func (c *Client) RateRemaining() string {
@@ -598,15 +642,17 @@ type ownerInfo struct {
 func main() {
 	var ownerFlag, orgFlag, outDir string
 	var workers, limit int
-	var includeArchived, publicOnly, showVersion bool
+	var includeArchived, publicOnly, showVersion, archiveOld, archiveDryRun bool
 	flag.StringVar(&ownerFlag, "owner", "", "GitHub user to analyse (required: via --owner/--org or $GH_ANALYSIS_OWNER / $GITHUB_OWNER)")
 	flag.StringVar(&orgFlag, "org", "", "GitHub organization to analyse (alias of --owner)")
 	flag.StringVar(&outDir, "out", "output", "output directory")
-	flag.IntVar(&workers, "workers", 10, "parallel repo workers")
+	flag.IntVar(&workers, "workers", 25, "parallel repo workers")
 	flag.BoolVar(&includeArchived, "include-archived", false, "also analyse archived repos (default: exclude them)")
 	flag.BoolVar(&publicOnly, "public-only", false, "analyse only public repos (default: public+private where accessible)")
 	flag.IntVar(&limit, "limit", 0, "debug: analyse only first N repos")
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
+	flag.BoolVar(&archiveOld, "archive-old", false, "archive analysed repos idle >3 years (use with --dry-run to preview)")
+	flag.BoolVar(&archiveDryRun, "dry-run", false, "with --archive-old: list repos that would be archived, change nothing")
 	flag.Parse()
 	if showVersion {
 		fmt.Printf("gh-census %s\n", version)
@@ -713,7 +759,11 @@ func main() {
 	fmt.Printf("%d repos to analyse (%d public + %d private listed; %d archived excluded, %d listed total; rate remaining: %s)\n",
 		len(repos), publicListed, privateListed, archivedExcluded, listedTotal, gh.RateRemaining())
 
+	if workers < 1 {
+		workers = 1
+	}
 	records := make([]*RepoRecord, len(repos))
+	progress := newProgress(len(repos))
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	for i, repo := range repos {
@@ -723,15 +773,73 @@ func main() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			records[i] = repoInsights(gh, repo)
+			progress.inc()
 		}(i, repo)
 	}
 	wg.Wait()
+	progress.finish()
 	sort.Slice(records, func(i, j int) bool { return records[i].Name < records[j].Name })
 
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	archivedNow := 0
+	if archiveOld {
+		refForArchive, _ := parseDate(generatedAt)
+		candidates := archiveCandidates(records, refForArchive)
+		if archiveDryRun {
+			fmt.Printf("DRY RUN --archive-old: would archive %d repos idle >3 years:\n", len(candidates))
+			for _, r := range candidates {
+				fmt.Printf("  would archive %s (last push %s, idle %.1fy)\n", r.FullName, r.PushedAt[:10], float64(idleDaysAt(r, refForArchive))/365.0)
+			}
+		} else if len(candidates) > 0 {
+			fmt.Printf("Archiving %d repos idle >3 years:\n", len(candidates))
+			succeeded := map[*RepoRecord]bool{}
+			sem2 := make(chan struct{}, workers)
+			var wg2 sync.WaitGroup
+			var mu sync.Mutex
+			for _, r := range candidates {
+				wg2.Add(1)
+				go func(r *RepoRecord) {
+					defer wg2.Done()
+					sem2 <- struct{}{}
+					defer func() { <-sem2 }()
+					ok, detail := gh.archiveRepo(r.FullName)
+					mu.Lock()
+					if ok {
+						succeeded[r] = true
+					}
+					mu.Unlock()
+					if ok {
+						fmt.Printf("  archived %s\n", r.FullName)
+					} else {
+						fmt.Printf("  FAILED to archive %s: %s\n", r.FullName, detail)
+					}
+				}(r)
+			}
+			wg2.Wait()
+			archivedNow = len(succeeded)
+			fmt.Printf("Archived %d/%d repos\n", archivedNow, len(candidates))
+			if includeArchived {
+				for r := range succeeded {
+					r.Archived = true
+				}
+			} else if archivedNow > 0 {
+				kept := records[:0]
+				for _, r := range records {
+					if !succeeded[r] {
+						kept = append(kept, r)
+					}
+				}
+				records = kept
+				archivedExcluded += archivedNow
+			}
+		} else {
+			fmt.Println("Archiving: no repos idle >3 years")
+		}
+	}
+
 	packages, pkgSource, pkgNote := fetchPackages(gh, owner, otype, isSelfUser)
 	pkgTotal := 0
 	for _, p := range packages {
@@ -759,6 +867,9 @@ func main() {
 	agg.ArchivedExcludedCount = archivedExcluded
 	agg.IncludeArchived = includeArchived
 	agg.IncludePrivate = useOwnListing || (isOrg && !publicOnly)
+	agg.ArchiveOldRequested = archiveOld
+	agg.ArchiveDryRun = archiveDryRun
+	agg.ArchivedNowCount = archivedNow
 
 	payload := map[string]any{
 		"generated_at": generatedAt, "owner": owner, "owner_type": otype,

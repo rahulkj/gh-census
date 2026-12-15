@@ -78,6 +78,9 @@ type Aggregates struct {
 	ArchivedExcludedCount    int         `json:"archived_excluded_count"`
 	IncludeArchived          bool        `json:"include_archived"`
 	IncludePrivate           bool        `json:"include_private"`
+	ArchiveOldRequested      bool        `json:"archive_old_requested"`
+	ArchiveDryRun            bool        `json:"archive_dry_run"`
+	ArchivedNowCount         int         `json:"archived_now_count"`
 }
 
 func aggregate(records []*RepoRecord, packages []PackageOut, owner, generatedAt string) *Aggregates {

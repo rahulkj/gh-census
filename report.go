@@ -112,6 +112,43 @@ func topPairs(records []*RepoRecord, fn func(*RepoRecord) int, n int) []kv {
 	return out
 }
 
+// idleDaysAt returns whole days between ref and the repo's last push.
+func idleDaysAt(r *RepoRecord, ref time.Time) int {
+	pd, ok := parseDate(r.PushedAt)
+	if !ok {
+		return 0
+	}
+	return int(ref.Sub(pd).Hours() / 24)
+}
+
+// archiveTierAt classifies idle repos relative to ref: "archive" (>3 years),
+// "stale" (1-3 years), "" otherwise. Archived repos are never classified.
+func archiveTierAt(r *RepoRecord, ref time.Time) string {
+	if r.Archived {
+		return ""
+	}
+	days := idleDaysAt(r, ref)
+	if days > 3*365 {
+		return "archive"
+	}
+	if days > 365 {
+		return "stale"
+	}
+	return ""
+}
+
+// archiveCandidates returns non-archived repos idle >3 years, oldest first.
+func archiveCandidates(records []*RepoRecord, ref time.Time) []*RepoRecord {
+	var out []*RepoRecord
+	for _, r := range records {
+		if archiveTierAt(r, ref) == "archive" {
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PushedAt < out[j].PushedAt })
+	return out
+}
+
 func parseDate(s string) (time.Time, bool) {
 	if len(s) < 10 {
 		return time.Time{}, false
@@ -196,30 +233,8 @@ func buildHTML(agg *Aggregates, records []*RepoRecord, packages []PackageOut, pk
 		}
 		return ""
 	}
-	archiveFlag := func(r *RepoRecord) string {
-		if r.Archived {
-			return ""
-		}
-		pd, ok := parseDate(r.PushedAt)
-		if !ok {
-			return ""
-		}
-		days := int(refDate.Sub(pd).Hours() / 24)
-		if days > 3*365 {
-			return "archive"
-		}
-		if days > 365 {
-			return "stale"
-		}
-		return ""
-	}
-	idleAge := func(r *RepoRecord) int {
-		pd, ok := parseDate(r.PushedAt)
-		if !ok {
-			return 0
-		}
-		return int(refDate.Sub(pd).Hours() / 24)
-	}
+	archiveFlag := func(r *RepoRecord) string { return archiveTierAt(r, refDate) }
+	idleAge := func(r *RepoRecord) int { return idleDaysAt(r, refDate) }
 	repoRow := func(r *RepoRecord) string {
 		act, fl := activity(r), archiveFlag(r)
 		cls := ""
@@ -601,13 +616,7 @@ func buildMD(agg *Aggregates, records []*RepoRecord, packages []PackageOut, pkgS
 	if !ok {
 		refDate = time.Now().UTC()
 	}
-	idle := func(r *RepoRecord) int {
-		pd, ok2 := parseDate(r.PushedAt)
-		if !ok2 {
-			return 0
-		}
-		return int(refDate.Sub(pd).Hours() / 24)
-	}
+	idle := func(r *RepoRecord) int { return idleDaysAt(r, refDate) }
 	var cands, stale []*RepoRecord
 	for _, r := range records {
 		if r.Archived {
