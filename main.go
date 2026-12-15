@@ -642,18 +642,51 @@ type ownerInfo struct {
 func main() {
 	var ownerFlag, orgFlag, outDir string
 	var workers, limit int
-	var includeArchived, publicOnly, showVersion, archiveOld, archiveDryRun bool
+	var includeArchived, publicOnly, showVersion, archiveOld, archiveDryRun, helpFlag bool
+	// Every flag is registered under both its long (--out) and short (-o)
+	// names, sharing one destination variable; usage below prints -- forms.
 	flag.StringVar(&ownerFlag, "owner", "", "GitHub user to analyse (required: via --owner/--org or $GH_ANALYSIS_OWNER / $GITHUB_OWNER)")
+	flag.StringVar(&ownerFlag, "u", "", "alias of --owner")
 	flag.StringVar(&orgFlag, "org", "", "GitHub organization to analyse (alias of --owner)")
 	flag.StringVar(&outDir, "out", "output", "output directory")
+	flag.StringVar(&outDir, "o", "output", "alias of --out")
 	flag.IntVar(&workers, "workers", 25, "parallel repo workers")
+	flag.IntVar(&workers, "w", 25, "alias of --workers")
 	flag.BoolVar(&includeArchived, "include-archived", false, "also analyse archived repos (default: exclude them)")
+	flag.BoolVar(&includeArchived, "i", false, "alias of --include-archived")
 	flag.BoolVar(&publicOnly, "public-only", false, "analyse only public repos (default: public+private where accessible)")
+	flag.BoolVar(&publicOnly, "p", false, "alias of --public-only")
 	flag.IntVar(&limit, "limit", 0, "debug: analyse only first N repos")
+	flag.IntVar(&limit, "l", 0, "alias of --limit")
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
+	flag.BoolVar(&showVersion, "v", false, "alias of --version")
 	flag.BoolVar(&archiveOld, "archive-old", false, "archive analysed repos idle >3 years (use with --dry-run to preview)")
+	flag.BoolVar(&archiveOld, "a", false, "alias of --archive-old")
 	flag.BoolVar(&archiveDryRun, "dry-run", false, "with --archive-old: list repos that would be archived, change nothing")
+	flag.BoolVar(&archiveDryRun, "d", false, "alias of --dry-run")
+	flag.BoolVar(&helpFlag, "help", false, "show help")
+	flag.BoolVar(&helpFlag, "h", false, "alias of --help")
+	flag.Usage = func() {
+		fmt.Fprintf(os.Stderr, "Usage: %s [options]\n\n", os.Args[0])
+		fmt.Fprint(os.Stderr, `  -u, --owner string    GitHub user to analyse (required: via --owner/--org or $GH_ANALYSIS_OWNER / $GITHUB_OWNER)
+      --org string      GitHub organization to analyse (alias of --owner)
+  -o, --out string      output directory (default "output")
+  -w, --workers int     parallel repo workers (default 25)
+  -l, --limit int       debug: analyse only first N repos
+  -i, --include-archived
+                        also analyse archived repos (default: exclude them)
+  -p, --public-only     analyse only public repos (default: public+private where accessible)
+  -a, --archive-old     archive analysed repos idle >3 years (use with --dry-run to preview)
+  -d, --dry-run         with --archive-old: list repos that would be archived, change nothing
+  -v, --version         print version and exit
+  -h, --help            show help
+`)
+	}
 	flag.Parse()
+	if helpFlag {
+		flag.Usage()
+		return
+	}
 	if showVersion {
 		fmt.Printf("gh-census %s\n", version)
 		return

@@ -23,6 +23,8 @@ GH_ANALYSIS_OWNER=<org> ./gh-census                        # env var works too
 ./gh-census --owner <user-or-org> --archive-old --dry-run  # preview repos idle >3 years
 ./gh-census --owner <user-or-org> --archive-old            # archive them (token needs repo write access)
 ./gh-census --version
+# short aliases: -u/--owner  -o/--out  -w/--workers  -l/--limit  -i/--include-archived
+#                -p/--public-only  -a/--archive-old  -d/--dry-run  -v/--version  -h/--help
 ```
 
 Or download a prebuilt binary from the [Releases page](https://github.com/<owner>/gh-census/releases)
